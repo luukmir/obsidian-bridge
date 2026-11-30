@@ -5,20 +5,35 @@ import shutil
 import subprocess
 from pathlib import Path
 
-# === Environment Paths ===
-NEXTCLOUD_DATA_ROOT = Path("/var/lib/docker/volumes/services_nextcloud_data/_data/data/ruk3k/files")
-NEXTCLOUD_USER = "ruk3k"
-REPO_DIR = Path("/home/ruk3k/ghq/github.com/luukmir/luuk4tune")
-REPO_UID = 1000
-REPO_GID = 1000
-# =======================
+from dotenv import load_dotenv
 
-OBSIDIAN_ROOT = NEXTCLOUD_DATA_ROOT / "03.Obsidian"
+# リポジトリルートの .env を読み込み（src/obsidian_bridge/sync_blog.py から2階層上）
+REPO_ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(REPO_ROOT / ".env")
+
+# === Environment Paths & Settings ===
+OBSIDIAN_ROOT = Path(os.environ["OBSIDIAN_ROOT"])
+REPO_DIR = Path(os.environ["BLOG_REPO_DIR"])
+
+NEXTCLOUD_CONTAINER = os.getenv("NEXTCLOUD_CONTAINER", "nextcloud")
+NEXTCLOUD_SCAN_PATH = os.getenv("NEXTCLOUD_SCAN_PATH", "/ruk3k/files/03.Obsidian")
+NEXTCLOUD_UID = int(os.getenv("NEXTCLOUD_UID", "33"))
+NEXTCLOUD_GID = int(os.getenv("NEXTCLOUD_GID", "33"))
+
+REPO_UID = int(os.getenv("REPO_UID", "1000"))
+REPO_GID = int(os.getenv("REPO_GID", "1000"))
+
+CATEGORIES = [
+    c.strip()
+    for c in os.getenv("BLOG_CATEGORIES", "journal,technical,weekly").split(",")
+    if c.strip()
+]
+# ====================================
+
 OBSIDIAN_POSTS_DIR = OBSIDIAN_ROOT / "05_blog/posts"
 OBS_ASSETS_DIR = OBSIDIAN_ROOT / "06_assets"
 OBSIDIAN_TPL_DIR = OBSIDIAN_ROOT / "00_templates"
 
-CATEGORIES = ["journal", "technical", "weekly"]
 REPO_BLOG_DIR = REPO_DIR / "src/content/blog"
 REPO_ASSETS_DIR = REPO_DIR / "src/assets"
 
@@ -32,8 +47,8 @@ PASTED_MD_RE = re.compile(r'!\[([^\]]*)\]\(([^/)]+\.(?:png|jpg|jpeg|webp|gif|svg
 PASTED_WIKI_RE = re.compile(r'!\[\[([^|\]]+\.(?:png|jpg|jpeg|webp|gif|svg))(?:\|([^\]]+))?\]\]', re.IGNORECASE)
 
 
-""" Get the next sequential number """
 def get_next_serial() -> str:
+    """Get the next sequential number"""
     max_num = 0
     for base in [REPO_ASSETS_DIR, OBS_ASSETS_DIR]:
         if base.exists():
@@ -50,36 +65,38 @@ def get_next_serial() -> str:
     return f"{max_num + 1:03d}"
 
 
-""" Convert mdx files (in the repo) into md (in the obsidian) """
 def mdx_to_md_text(mdx_text: str) -> str:
+    """Convert mdx files (in the repo) into md (in the obsidian)"""
     text = IMG_REPO_RE.sub(r'\1../../../06_assets/', mdx_text)
     text = MDX_COMMENT_RE.sub(r'<!-- \1 -->', text)
     return text
 
 
-""" Convert md files (in the obsidian) into mdx (in the repo) """
 def md_to_mdx_text(md_text: str) -> str:
+    """Convert md files (in the obsidian) into mdx (in the repo)"""
     text = IMG_OBS_RE.sub(r'\1../../../assets/', md_text)
     text = HTML_COMMENT_RE.sub(r'{/* \1 */}', text)
     return text
 
-""" Change the ownership of the Nextcloud database """
+
 def fix_nextcloud_owner(path: Path):
+    """Change the ownership to Nextcloud (www-data)"""
     try:
-        os.chown(path, 33, 33)
+        os.chown(path, NEXTCLOUD_UID, NEXTCLOUD_GID)
     except PermissionError:
         pass
 
-""" Change the ownership of the Nextcloud database """
+
 def fix_repo_owner(path: Path):
+    """Change the ownership to local repository user"""
     try:
         os.chown(path, REPO_UID, REPO_GID)
     except PermissionError:
         pass
 
 
-"""  Add a serial number to the head of the new post """
 def ensure_serial_prefix(md_file: Path) -> tuple[Path | None, str, bool]:
+    """Add a serial number to the head of the new post"""
     m = re.match(r'^(\d{3})-(.+)\.md$', md_file.name)
     if m:
         return md_file, m.group(1), False
@@ -102,8 +119,8 @@ def ensure_serial_prefix(md_file: Path) -> tuple[Path | None, str, bool]:
     return new_md_file, serial, True
 
 
-""" Normalization """
 def normalize_pasted_images(md_file: Path, serial: str, text: str) -> tuple[str, bool]:
+    """Normalize pasted image links and move assets to serial directory"""
     modified = False
 
     def move_image(img_name: str, alt: str) -> str:
@@ -134,8 +151,8 @@ def normalize_pasted_images(md_file: Path, serial: str, text: str) -> tuple[str,
     return text, modified
 
 
-""" Sync assets folder """
 def sync_assets_bidirectional() -> bool:
+    """Sync assets folder bidirectionally"""
     obs_changed = False
     REPO_ASSETS_DIR.mkdir(parents=True, exist_ok=True)
     OBS_ASSETS_DIR.mkdir(parents=True, exist_ok=True)
@@ -165,10 +182,10 @@ def sync_assets_bidirectional() -> bool:
     return obs_changed
 
 
-""" Sync template """
 def sync_template() -> bool:
+    """Sync blog template from repo to Obsidian"""
     src_tpl = REPO_BLOG_DIR / "template.mdx"
-    dst_tpl = OBSIDIAN_TPL_DIR / "blog_template.md"
+    dst_tpl = OBSIDIAN_TPL_DIR / "04_blog_template.md"
     if src_tpl.exists():
         OBSIDIAN_TPL_DIR.mkdir(parents=True, exist_ok=True)
         converted = mdx_to_md_text(src_tpl.read_text(encoding="utf-8"))
@@ -179,8 +196,9 @@ def sync_template() -> bool:
             return True
     return False
 
-""" Sync posts folder """
+
 def sync_articles_bidirectional() -> bool:
+    """Sync posts folder bidirectionally"""
     obs_changed = False
     for cat in CATEGORIES:
         repo_cat = REPO_BLOG_DIR / cat
@@ -203,7 +221,6 @@ def sync_articles_bidirectional() -> bool:
             m_serial = re.match(r'^(\d{3})-', stem)
             serial = m_serial.group(1) if m_serial else get_next_serial()
 
-
             if mdx_file.exists() and not md_file.exists():
                 converted = mdx_to_md_text(mdx_file.read_text(encoding="utf-8"))
                 md_file.write_text(converted, encoding="utf-8")
@@ -212,7 +229,6 @@ def sync_articles_bidirectional() -> bool:
                 os.utime(md_file, (stat.st_atime, stat.st_mtime))
                 obs_changed = True
                 print(f"[Article: Repo -> Obs] {cat}/{stem}.md")
-
 
             elif md_file.exists() and not mdx_file.exists():
                 raw_text = md_file.read_text(encoding="utf-8")
@@ -227,7 +243,6 @@ def sync_articles_bidirectional() -> bool:
                 stat = md_file.stat()
                 os.utime(mdx_file, (stat.st_atime, stat.st_mtime))
                 print(f"[Article: Obs -> Repo] {cat}/{stem}.mdx")
-
 
             else:
                 mdx_mtime = mdx_file.stat().st_mtime
@@ -264,18 +279,22 @@ def sync_articles_bidirectional() -> bool:
 def scan_nextcloud():
     subprocess.run(
         [
-            "docker", "exec", "-u", "www-data", "nextcloud",
-            "php", "occ", "files:scan", f"--path=/{NEXTCLOUD_USER}/files/03.Obsidian"
+            "docker", "exec", "-u", "www-data", NEXTCLOUD_CONTAINER,
+            "php", "occ", "files:scan", f"--path={NEXTCLOUD_SCAN_PATH}",
         ],
         check=False,
         stdout=subprocess.DEVNULL,
     )
 
 
-if __name__ == "__main__":
+def main():
     changed_a = sync_assets_bidirectional()
     changed_t = sync_template()
     changed_m = sync_articles_bidirectional()
 
     if changed_a or changed_t or changed_m:
         scan_nextcloud()
+
+
+if __name__ == "__main__":
+    main()

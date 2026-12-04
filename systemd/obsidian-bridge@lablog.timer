@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Obsidian Bridge lab attendance sync daily at midnight
+
+[Timer]
+OnCalendar=*-*-* 00:00:00
+Persistent=true
+Unit=obsidian-bridge@lablog.service
+
+[Install]
+WantedBy=timers.target

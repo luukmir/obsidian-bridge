@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Obsidian Bridge DOCX sync every 15 minutes
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+Unit=obsidian-bridge@docx.service
+
+[Install]
+WantedBy=timers.target

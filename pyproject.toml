@@ -1,24 +1,36 @@
 [project]
 name = "obsidian-bridge"
-version = "0.1.0"
-description = "Add your description here"
+version = "0.2.0"
+description = "Bridge scripts syncing an Obsidian vault with blog, Google Calendar, lab-dashboard, and DOCX sources."
+readme = "README.md"
 authors = [
-    { name = "ruk3k", email = "shion.iitsuka.ee@gmail.com" }
+    { name = "ruk3k", email = "shion.iitsuka.ee@gmail.com" },
 ]
 requires-python = ">=3.14"
 dependencies = [
     "icalendar>=7.3.2",
-    "openai>=3.60.0",
+    "markitdown[docx]>=0.1.9",
     "psycopg[binary]>=3.2.0",
     "python-dotenv>=1.2.4",
     "recurring-ical-events>=3.8.2",
     "requests>=2.34.2",
 ]
 
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+]
+
 [project.scripts]
-obsidian-bridge = "obsidian_bridge:main"
+obsidian-bridge = "obsidian_bridge.cli:main"
+obsidian-bridge-sync-blog = "obsidian_bridge.sync_blog:main"
+obsidian-bridge-sync-docx = "obsidian_bridge.sync_docx:main"
+obsidian-bridge-sync-gcal = "obsidian_bridge.sync_gcal:main"
 obsidian-bridge-sync-lablog = "obsidian_bridge.sync_lablog:main"
 
 [build-system]
 requires = ["uv_build>=0.12.1,<0.13.0"]
 build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

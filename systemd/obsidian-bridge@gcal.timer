@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Obsidian Bridge Google Calendar sync every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=true
+Unit=obsidian-bridge@gcal.service
+
+[Install]
+WantedBy=timers.target

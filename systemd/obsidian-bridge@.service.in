@@ -1,0 +1,14 @@
+[Unit]
+Description=Obsidian Bridge sync (%i)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=@REPO_DIR@
+Environment=PYTHONUNBUFFERED=1
+ExecStart=@VENV_BIN@/obsidian-bridge sync %i --env-file @ENV_FILE@
+TimeoutStartSec=300
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=obsidian-bridge-%i

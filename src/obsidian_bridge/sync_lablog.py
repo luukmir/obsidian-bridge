@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
-import os
-import re
-import subprocess
-import time
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import psycopg
-from dotenv import load_dotenv
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-JST = timezone(timedelta(hours=9))
-UTC = timezone.utc
-HEADING = "## 🧪 Laboratory Log"
+from obsidian_bridge.config import JST, UTC, LablogConfig, load_lablog_config
+from obsidian_bridge.daily_note import (
+    LABLOG_HEADING,
+    LABLOG_HEADING_PATTERN,
+    build_new_daily_note,
+    daily_note_lock,
+    daily_note_path,
+    replace_section,
+)
+from obsidian_bridge.nextcloud import fix_nextcloud_owner, scan_nextcloud
 
-# 直近何日分を同期対象にするか（0 を指定すると全期間のレコードを同期）
-DAYS_BACK = 0
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -31,7 +35,7 @@ class AttendanceRecord:
 
 
 def sanitize_postgres_url(url: str) -> str:
-    """Prisma固有の ?schema=public パラメータを psycopg 用に除去する"""
+    """Remove Prisma-specific ?schema= query parameter for psycopg."""
     parsed = urlparse(url)
     if not parsed.query:
         return url
@@ -41,7 +45,10 @@ def sanitize_postgres_url(url: str) -> str:
     return urlunparse(parsed._replace(query=urlencode(filtered_query)))
 
 
-def fetch_attendance_records(database_url: str, since_date: date | None = None) -> list[AttendanceRecord]:
+def fetch_attendance_records(
+    database_url: str,
+    since_date: date | None = None,
+) -> list[AttendanceRecord]:
     """Fetch attendance records from lab-dashboard's PostgreSQL database."""
     clean_url = sanitize_postgres_url(database_url)
 
@@ -77,7 +84,7 @@ def fetch_attendance_records(database_url: str, since_date: date | None = None) 
 
 
 def format_time(value: datetime) -> str:
-    """Format Prisma timestamps as Japan local time."""
+    """Format timestamps in Japan Standard Time."""
     if value.tzinfo is None:
         value = value.replace(tzinfo=UTC)
     return value.astimezone(JST).strftime("%H:%M")
@@ -85,7 +92,7 @@ def format_time(value: datetime) -> str:
 
 def format_laboratory_log(record: AttendanceRecord) -> str:
     """Render one attendance record as a concise Markdown block."""
-    lines = []
+    lines: list[str] = []
     for label, value, note in (
         ("出勤", record.check_in_at, record.check_in_note),
         ("退勤", record.check_out_at, record.check_out_note),
@@ -111,79 +118,64 @@ def format_laboratory_log(record: AttendanceRecord) -> str:
 
 
 def replace_laboratory_log_section(text: str, new_body: str) -> str:
-    """Replace only the Laboratory Log section, or append it if missing."""
-    pattern = re.compile(
-        r"(^## 🧪 Laboratory Log[ \t]*(?:\r?\n|$))(.*?)(?=^## |\Z)",
-        flags=re.MULTILINE | re.DOTALL,
-    )
-    if pattern.search(text):
-        return pattern.sub(lambda match: f"{match.group(1)}{new_body}\n\n", text, count=1)
-    return text.rstrip() + f"\n\n{HEADING}\n{new_body}\n"
-
-
-def build_new_daily_note(target_date: date, template_path: Path) -> str:
-    """Create a note from the configured daily template."""
-    date_str = target_date.strftime("%Y-%m-%d")
-    if template_path.exists():
-        content = template_path.read_text(encoding="utf-8")
-        return content.replace("{{date}}", date_str).replace("{{title}}", date_str)
-
-    return (
-        f"---\ndate: {date_str}\ntags: [daily]\n---\n\n"
-        f"# {date_str}\n\n## 📅 Schedule\n\n## ✅️ ToDo\n\n"
-        f"## 📒 Comment\n\n{HEADING}\n"
+    return replace_section(
+        text,
+        heading_pattern=LABLOG_HEADING_PATTERN,
+        default_heading=LABLOG_HEADING,
+        new_body=new_body,
     )
 
 
-def sync() -> None:
-    load_dotenv(REPO_ROOT / ".env")
-    obsidian_root = Path(os.environ["OBSIDIAN_ROOT"])
-    database_url = os.getenv("LAB_DASHBOARD_DATABASE_URL")
-    if not database_url:
-        raise RuntimeError("LAB_DASHBOARD_DATABASE_URL is not set in .env")
+def sync(
+    config: LablogConfig | None = None,
+    *,
+    dry_run: bool = False,
+    env_file: Path | None = None,
+    today: date | None = None,
+) -> int:
+    """Sync lab-dashboard attendance logs into Obsidian daily notes."""
+    cfg = config or load_lablog_config(env_file)
 
-    daily_dir = obsidian_root / "04_daily"
-    template_path = obsidian_root / "00_templates/03_daily.md"
-    nextcloud_container = os.getenv("NEXTCLOUD_CONTAINER", "nextcloud")
-    nextcloud_scan_path = os.getenv("NEXTCLOUD_SCAN_PATH", "/ruk3k/files/03.Obsidian")
-
-    since_date = (datetime.now(JST).date() - timedelta(days=DAYS_BACK)) if DAYS_BACK > 0 else None
+    base_today = today or datetime.now(JST).date()
+    since_date = (base_today - timedelta(days=cfg.days_back)) if cfg.days_back > 0 else None
+    records = fetch_attendance_records(cfg.database_url, since_date=since_date)
     updated_count = 0
 
-    for record in fetch_attendance_records(database_url, since_date=since_date):
-        year_dir = daily_dir / record.day.strftime("%Y")
-        note_path = year_dir / f"{record.day:%Y-%m-%d}.md"
-        year_dir.mkdir(parents=True, exist_ok=True)
+    with daily_note_lock(cfg.vault.daily_dir):
+        for record in records:
+            note_path = daily_note_path(cfg.vault.daily_dir, record.day)
+            if note_path.exists():
+                text = note_path.read_text(encoding="utf-8")
+            else:
+                text = build_new_daily_note(record.day, cfg.vault.daily_template_path)
 
-        if note_path.exists():
-            text = note_path.read_text(encoding="utf-8")
-        else:
-            text = build_new_daily_note(record.day, template_path)
+            updated_text = replace_laboratory_log_section(text, format_laboratory_log(record))
+            if updated_text == text:
+                continue
 
-        updated_text = replace_laboratory_log_section(text, format_laboratory_log(record))
-        if updated_text == text:
-            continue
+            if not dry_run:
+                note_path.parent.mkdir(parents=True, exist_ok=True)
+                note_path.write_text(updated_text, encoding="utf-8")
+            updated_count += 1
+            logger.info("[Updated] %s/%s", note_path.parent.name, note_path.name)
 
-        note_path.write_text(updated_text, encoding="utf-8")
-        updated_count += 1
-        print(f"[Updated] {year_dir.name}/{note_path.name}")
-
-    if updated_count:
-        subprocess.run(["chown", "-R", "33:33", str(daily_dir)], check=False)
-        time.sleep(2)
-        subprocess.run(
-            [
-                "docker", "exec", "-u", "www-data", nextcloud_container,
-                "php", "occ", "files:scan", f"--path={nextcloud_scan_path}",
-            ],
-            check=False,
-            stdout=subprocess.DEVNULL,
+    if updated_count > 0:
+        fix_nextcloud_owner(cfg.vault.daily_dir, cfg.vault.nextcloud, recursive=True, dry_run=dry_run)
+        scan_nextcloud(
+            cfg.vault.nextcloud,
+            delay_seconds=cfg.scan_delay_seconds,
+            dry_run=dry_run,
         )
 
+    logger.info("Lab log sync finished (%d note(s) updated)", updated_count)
+    return updated_count
 
-def main() -> None:
-    sync()
+
+def main(argv: Sequence[str] | None = None) -> int:
+    from obsidian_bridge.cli import run_single_target
+
+    return run_single_target("lablog", argv)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

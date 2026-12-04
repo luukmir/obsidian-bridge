@@ -1,83 +1,156 @@
 # obsidian-bridge
 
-Scripts for keeping an Obsidian vault in sync with a blog repository, Google
-Calendar, and lab-dashboard.
+Scripts and systemd timers for keeping an Obsidian vault in sync with a blog
+repository, Google Calendar, lab-dashboard, and DOCX sources.
 
 ## 日本語
 
 ### 連携機能
 
-- **ブログ (`sync_blog`)**: Obsidian とブログリポジトリ間で記事と画像を双方向同期します。Obsidian の Markdown とリポジトリの MDX の画像パス・コメント記法を変換し、貼り付けた画像の移動、記事への連番付与も行います。ブログのテンプレートはリポジトリから Obsidian へ同期します。
-- **Google Calendar (`sync_gcal`)**: `GCAL_SOURCES` に登録した iCalendar フィードから繰り返し予定を含むイベントを取得し、デイリーノートの `## 📅 Schedule` に反映します。時刻は JST 表示で、今日から過去7日・未来60日が対象です。予定のない未来日のノートは新規作成しません。
-- **研究室の出退勤 (`sync_lablog`)**: lab-dashboard の PostgreSQL `Attendance` テーブルから日付、出退勤時刻、コメント、滞在時間を取得し、デイリーノートの `## 🧪 Laboratory Log` に反映します。時刻は JST 表示です。対象ノートがない場合は `00_templates/03_daily.md` から作成します。既定では全期間を同期し、`sync_lablog.py` の `DAYS_BACK` を正の値にすると直近の日数に限定できます。
+- **ブログ (`blog` / `sync_blog`)**: Obsidian とブログリポジトリ間で記事と画像を双方向同期します。Obsidian の Markdown とリポジトリの MDX の画像パス・コメント記法を変換し、貼り付けた画像の移動、記事への連番付与（`無題` / `Untitled` はスキップ）、テンプレート同期も行います。**手動実行のみ**（タイマーなし）。
+- **DOCX 変換 (`docx` / `sync_docx`)**: `DOCX_SRC_DIR`（既定: `<OBSIDIAN_ROOT の親>/02.rawdata/docx`）配下の `.docx` を `markitdown` で Markdown に変換し、`DOCX_DST_DIR`（既定: `<OBSIDIAN_ROOT>/03_research/work`）へ出力します。一時ファイル (`~$*`) や更新されていないファイルはスキップします。
+- **Google Calendar (`gcal` / `sync_gcal`)**: `GCAL_SOURCES` に登録した iCalendar フィードから繰り返し予定を含むイベントを取得し、デイリーノートの `## 📅 Schedule` に反映します。時刻は JST 表示で、既定では過去 7 日・未来 60 日が対象です。予定のない未来日のノートは新規作成しません。
+- **研究室の出退勤 (`lablog` / `sync_lablog`)**: lab-dashboard の PostgreSQL `Attendance` テーブルから日付、出退勤時刻、コメント、滞在時間を取得し、デイリーノートの `## 🧪 Laboratory Log` に反映します。時刻は JST 表示で、対象ノートがない場合は `00_templates/03_daily.md` から作成します。既定では全期間（`LABLOG_DAYS_BACK=0`）を同期します。
 
-いずれの同期も既存のノート全体は置き換えず、担当するセクションやファイルだけを更新します。Obsidian 側に変更があった場合、Nextcloud 用の所有者設定とファイルスキャンも行います。
+いずれの同期も既存のノート全体は置き換えず、担当するセクションやファイルだけを更新します。デイリーノートを更新する `gcal` / `lablog` はファイルロックで排他制御されます。Obsidian 側に変更があった場合、Nextcloud 用の所有者設定 (`chown`) と `occ files:scan` も実行します。
 
 ### 設定
 
-リポジトリルートの `.env` に必要な値を設定します。
+[.env.example](.env.example) を参考に、リポジトリルートの `.env` に必要な値を設定します。
 
 | 変数 | 用途 |
 | --- | --- |
 | `OBSIDIAN_ROOT` | Obsidian vault のパス（必須） |
-| `BLOG_REPO_DIR` | ブログリポジトリのパス（ブログ同期で必須） |
-| `BLOG_CATEGORIES` | 同期するブログカテゴリ。既定値は `journal,technical,weekly` |
-| `GCAL_SOURCES` | iCalendar URL。複数行にでき、`ラベル\|URL` 形式も利用可能（Google Calendar 同期で必須） |
-| `LAB_DASHBOARD_DATABASE_URL` | lab-dashboard の PostgreSQL 接続 URL（出退勤同期で必須） |
-| `NEXTCLOUD_CONTAINER` | Nextcloud の Docker コンテナ名。既定値は `nextcloud` |
-| `NEXTCLOUD_SCAN_PATH` | Nextcloud のスキャン対象パス。既定値は `/ruk3k/files/03.Obsidian` |
+| `BLOG_REPO_DIR` | ブログリポジトリのパス（`blog` で必須） |
+| `BLOG_CATEGORIES` | 同期するブログカテゴリ（既定: `journal,technical,weekly`） |
+| `REPO_UID` / `REPO_GID` | ブログリポジトリ側の所有者 UID/GID（既定: `1000`） |
+| `GCAL_SOURCES` | iCalendar URL。複数行可、`ラベル\|URL` 形式や `#` コメント対応（`gcal` で必須） |
+| `GCAL_DAYS_BACK` / `GCAL_DAYS_AHEAD` | カレンダー同期範囲の日数（既定: `7` / `60`） |
+| `LAB_DASHBOARD_DATABASE_URL` | lab-dashboard の PostgreSQL 接続 URL（`lablog` で必須） |
+| `LABLOG_DAYS_BACK` | 出退勤同期の遡及日数。`0` で全期間（既定: `0`） |
+| `DOCX_SRC_DIR` / `DOCX_DST_DIR` | DOCX 変換元・変換先ディレクトリ（省略時は `OBSIDIAN_ROOT` から自動算出） |
+| `NEXTCLOUD_CONTAINER` | Nextcloud の Docker コンテナ名（既定: `nextcloud`） |
+| `NEXTCLOUD_SCAN_PATH` | Nextcloud のスキャン対象パス（既定: `/ruk3k/files/03.Obsidian`） |
+| `NEXTCLOUD_UID` / `NEXTCLOUD_GID` | Nextcloud 側の所有者 UID/GID（既定: `33`） |
 
-ブログ同期では所有者 UID/GID を `NEXTCLOUD_UID` / `NEXTCLOUD_GID`（既定値 `33`）と `REPO_UID` / `REPO_GID`（既定値 `1000`）で変更できます。
-接続 URL やカレンダー URL などの秘密情報は README に書かず、`.env` で管理してください。
+接続 URL やカレンダー URL などの秘密情報は `.env` で管理し、リポジトリにコミットしないでください。
 
-### 実行
+### 手動実行
 
 ```sh
 uv sync
-uv run python -m obsidian_bridge.sync_blog
-uv run python -m obsidian_bridge.sync_gcal
-uv run obsidian-bridge-sync-lablog
+uv run obsidian-bridge sync blog
+uv run obsidian-bridge sync docx
+uv run obsidian-bridge sync gcal
+uv run obsidian-bridge sync lablog
+uv run obsidian-bridge sync all
 ```
 
-各コマンドは手動または cron から実行してください。
+共通オプションとして `--dry-run`、`--env-file <PATH>`、`-v` / `--verbose` が利用できます。
+個別のエントリーポイント（`obsidian-bridge-sync-{blog,docx,gcal,lablog}`）および `python -m obsidian_bridge.sync_*` からの呼び出しにも対応しています。
+
+### systemd timer による定期実行
+
+テンプレートサービス `systemd/obsidian-bridge@.service.in` と対象ごとの `.timer` ユニットで管理します。
+
+| ターゲット | タイマー | 実行間隔 |
+| --- | --- | --- |
+| `blog` | なし（手動のみ） | — |
+| `docx` | `obsidian-bridge@docx.timer` | 15分毎 (`*:0/15`) |
+| `gcal` | `obsidian-bridge@gcal.timer` | 5分毎 (`*:0/5`) |
+| `lablog` | `obsidian-bridge@lablog.timer` | 毎晩0時 (`*-*-* 00:00:00`) |
+
+インストールと有効化（事前に `uv sync` を実行済みであること）：
+
+```sh
+# 生成されるユニットの確認（dry-run）
+./scripts/install-systemd.sh --dry-run
+
+# /etc/systemd/system/ へ配置してタイマーを有効化
+sudo ./scripts/install-systemd.sh
+```
+
+運用コマンド例：
+
+```sh
+# タイマー一覧の確認
+systemctl list-timers --all 'obsidian-bridge@*'
+
+# ブログ同期の手動実行（root 権限が必要な Vault 構成の場合）
+sudo systemctl start obsidian-bridge@blog.service
+
+# ログ確認
+journalctl -u 'obsidian-bridge@*' -n 50 --no-pager
+journalctl -t obsidian-bridge-gcal -f
+
+# アンインストール
+sudo ./scripts/uninstall-systemd.sh
+```
+
+### テスト
+
+```sh
+uv run pytest
+```
 
 ## English
 
 ### Integrations
 
-- **Blog (`sync_blog`)**: Bidirectionally syncs posts and assets between Obsidian and the blog repository. It converts image paths and comment syntax between Obsidian Markdown and repository MDX, moves pasted images into the assets directory, and assigns serial numbers to posts. The blog template is synced from the repository to Obsidian.
-- **Google Calendar (`sync_gcal`)**: Reads events, including recurring events, from the iCalendar feeds in `GCAL_SOURCES` and writes them to the `## 📅 Schedule` section of daily notes. Event times are displayed in JST. The sync window is seven days in the past through 60 days in the future; it does not create a new note for a future date with no events.
-- **Lab attendance (`sync_lablog`)**: Reads dates, check-in/out times, comments, and stay duration from lab-dashboard's PostgreSQL `Attendance` table and writes them to `## 🧪 Laboratory Log` in daily notes. Times are displayed in JST. If a note does not exist, it is created from `00_templates/03_daily.md`. By default, all records are synced; set a positive `DAYS_BACK` in `sync_lablog.py` to limit the lookback period.
+- **Blog (`blog` / `sync_blog`)**: Bidirectionally syncs posts and image assets between Obsidian and the blog repository. Converts image paths and comment syntax between Obsidian Markdown and repository MDX, moves pasted images into numbered asset directories, assigns 3-digit serial prefixes (skipping `無題` / `Untitled` drafts), and syncs the blog template from the repository to Obsidian. **Manual execution only** (no timer).
+- **DOCX (`docx` / `sync_docx`)**: Converts `.docx` files under `DOCX_SRC_DIR` (default: `<parent of OBSIDIAN_ROOT>/02.rawdata/docx`) to Markdown via `markitdown` into `DOCX_DST_DIR` (default: `<OBSIDIAN_ROOT>/03_research/work`), skipping temporary `~$*` files and up-to-date outputs.
+- **Google Calendar (`gcal` / `sync_gcal`)**: Fetches events (including recurring events) from the iCalendar feeds in `GCAL_SOURCES` and updates the `## 📅 Schedule` section of daily notes in JST. Defaults to 7 days back through 60 days ahead without creating empty future notes.
+- **Lab attendance (`lablog` / `sync_lablog`)**: Reads check-in/out timestamps, notes, and stay durations from lab-dashboard's PostgreSQL `Attendance` table and updates `## 🧪 Laboratory Log` in JST, creating notes from `00_templates/03_daily.md` when absent. Defaults to syncing all records (`LABLOG_DAYS_BACK=0`).
 
-Each sync updates only its managed section or files rather than replacing an
-entire note. When Obsidian files change, the scripts also apply the configured
-Nextcloud ownership and trigger a file scan.
+Each sync updates only its managed section or files. Daily-note writers (`gcal` and `lablog`) coordinate with an external file lock (`fcntl.flock`) so concurrent timer runs cannot overwrite each other. When Obsidian files change, ownership (`chown`) and `occ files:scan` are applied automatically.
 
 ### Configuration
 
-Set the required values in the repository-root `.env` file:
+Copy [.env.example](.env.example) to `.env` in the repository root and set the required values. Keep secrets out of version control.
 
-| Variable | Purpose |
-| --- | --- |
-| `OBSIDIAN_ROOT` | Path to the Obsidian vault (required) |
-| `BLOG_REPO_DIR` | Path to the blog repository (required for blog sync) |
-| `BLOG_CATEGORIES` | Blog categories to sync; defaults to `journal,technical,weekly` |
-| `GCAL_SOURCES` | One or more iCalendar URLs; supports multiline `label\|URL` entries (required for calendar sync) |
-| `LAB_DASHBOARD_DATABASE_URL` | lab-dashboard PostgreSQL connection URL (required for attendance sync) |
-| `NEXTCLOUD_CONTAINER` | Nextcloud Docker container name; defaults to `nextcloud` |
-| `NEXTCLOUD_SCAN_PATH` | Nextcloud scan path; defaults to `/ruk3k/files/03.Obsidian` |
-
-For blog sync, ownership IDs can be changed with `NEXTCLOUD_UID` /
-`NEXTCLOUD_GID` (defaults: `33`) and `REPO_UID` / `REPO_GID` (defaults: `1000`).
-Keep secrets such as database and calendar URLs in `.env`, not in this README.
-
-### Run
+### Manual Usage
 
 ```sh
 uv sync
-uv run python -m obsidian_bridge.sync_blog
-uv run python -m obsidian_bridge.sync_gcal
-uv run obsidian-bridge-sync-lablog
+uv run obsidian-bridge sync blog
+uv run obsidian-bridge sync docx
+uv run obsidian-bridge sync gcal
+uv run obsidian-bridge sync lablog
+uv run obsidian-bridge sync all
 ```
 
-Run the commands manually or from cron.
+All commands support `--dry-run`, `--env-file <PATH>`, and `-v` / `--verbose`.
+Per-target scripts (`obsidian-bridge-sync-{blog,docx,gcal,lablog}`) and `python -m obsidian_bridge.sync_*` remain supported.
+
+### systemd Timers
+
+This repository provides a template service (`systemd/obsidian-bridge@.service.in`) and per-target timer units:
+
+| Target | Timer Unit | Schedule |
+| --- | --- | --- |
+| `blog` | Manual only | — |
+| `docx` | `obsidian-bridge@docx.timer` | Every 15 minutes (`*:0/15`) |
+| `gcal` | `obsidian-bridge@gcal.timer` | Every 5 minutes (`*:0/5`) |
+| `lablog` | `obsidian-bridge@lablog.timer` | Daily at 00:00 (`*-*-* 00:00:00`) |
+
+Install and enable after running `uv sync`:
+
+```sh
+./scripts/install-systemd.sh --dry-run
+sudo ./scripts/install-systemd.sh
+```
+
+Useful operational commands:
+
+```sh
+systemctl list-timers --all 'obsidian-bridge@*'
+sudo systemctl start obsidian-bridge@blog.service
+journalctl -u 'obsidian-bridge@*' -n 50 --no-pager
+sudo ./scripts/uninstall-systemd.sh
+```
+
+### Tests
+
+```sh
+uv run pytest
+```

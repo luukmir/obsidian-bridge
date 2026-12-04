@@ -1,2 +1,3 @@
-def main() -> None:
-    print("Hello from obsidian-bridge!")
+from obsidian_bridge.cli import main
+
+__all__ = ["main"]

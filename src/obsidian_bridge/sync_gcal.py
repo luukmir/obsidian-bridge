@@ -1,173 +1,187 @@
 #!/usr/bin/env python3
-import os
-import re
-import subprocess
+from __future__ import annotations
+
+import logging
 from collections import defaultdict
-from datetime import datetime, date, timedelta, timezone
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import icalendar
 import recurring_ical_events
 import requests
-from dotenv import load_dotenv
 
-# リポジトリルートの .env を読み込み
-REPO_ROOT = Path(__file__).resolve().parents[2]
-load_dotenv(REPO_ROOT / ".env")
+from obsidian_bridge.config import JST, GcalConfig, load_gcal_config
+from obsidian_bridge.daily_note import (
+    SCHEDULE_HEADING,
+    SCHEDULE_HEADING_PATTERN,
+    build_new_daily_note,
+    daily_note_lock,
+    daily_note_path,
+    replace_section,
+)
+from obsidian_bridge.nextcloud import fix_nextcloud_owner, scan_nextcloud
 
-# === 環境設定 ===
-OBSIDIAN_ROOT = Path(os.environ["OBSIDIAN_ROOT"])
-DAILY_DIR = OBSIDIAN_ROOT / "04_daily"
-TEMPLATE_PATH = OBSIDIAN_ROOT / "00_templates/03_daily.md"
-
-NEXTCLOUD_CONTAINER = os.getenv("NEXTCLOUD_CONTAINER", "nextcloud")
-NEXTCLOUD_SCAN_PATH = os.getenv("NEXTCLOUD_SCAN_PATH", "/ruk3k/files/03.Obsidian")
-
-DAYS_BACK = 7
-DAYS_AHEAD = 60
-
-JST = timezone(timedelta(hours=9))
-HEADING = "## 📅 Schedule"
+logger = logging.getLogger(__name__)
 
 
-def load_urls_from_env() -> list[str]:
-    """環境変数 GCAL_SOURCES からiCalのURL一覧を取得する（'ラベル|URL' 形式にも対応）"""
-    raw = os.getenv("GCAL_SOURCES", "").strip()
-    if not raw:
-        raise RuntimeError("GCAL_SOURCES is not set in .env")
-
-    urls = []
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        url = line.split("|", 1)[1].strip() if "|" in line else line
-        if url:
-            urls.append(url)
-    return urls
+@dataclass(frozen=True)
+class CalendarEventItem:
+    is_all_day: bool
+    sort_time: str
+    time_range: str
+    summary: str
+    location: str
 
 
-def fetch_events_by_date(start_dt: date, end_dt: date) -> dict[date, list[tuple]]:
-    """指定期間の予定をiCalから取得し、繰り返し予定を展開して日付ごとに整理する"""
-    events_by_day = defaultdict(list)
+def fetch_events_by_date(
+    sources: Sequence[str],
+    start_dt: date,
+    end_dt: date,
+    *,
+    timeout: int = 15,
+) -> dict[date, list[CalendarEventItem]]:
+    """Fetch iCalendar feeds, expand recurring events, and group by JST date."""
+    events_by_day: dict[date, list[CalendarEventItem]] = defaultdict(list)
 
-    for url in load_urls_from_env():
-        resp = requests.get(url, timeout=15)
+    for url in sources:
+        resp = requests.get(url, timeout=timeout)
         resp.raise_for_status()
         cal = icalendar.Calendar.from_ical(resp.content)
         events = recurring_ical_events.of(cal).between(start_dt, end_dt)
 
         for ev in events:
+            raw_start = ev.get("DTSTART")
+            if raw_start is None:
+                continue
+
             summary = str(ev.get("SUMMARY", "(タイトルなし)"))
             location = str(ev.get("LOCATION", "")).strip()
+            dtstart = raw_start.dt
+            raw_end = ev.get("DTEND")
+            dtend = raw_end.dt if raw_end is not None else dtstart
 
-            dtstart = ev.get("DTSTART").dt
-            dtend = ev.get("DTEND").dt if ev.get("DTEND") else dtstart
-
-            # 終日イベント (datetime.date型でdatetime型ではない場合)
             if isinstance(dtstart, date) and not isinstance(dtstart, datetime):
+                effective_end = dtend if isinstance(dtend, date) and dtend > dtstart else (dtstart + timedelta(days=1))
                 cur = dtstart
-                while cur < dtend:
+                while cur < effective_end:
                     if start_dt <= cur <= end_dt:
-                        events_by_day[cur].append((True, "00:00", "終日", summary, location))
+                        events_by_day[cur].append(
+                            CalendarEventItem(
+                                is_all_day=True,
+                                sort_time="00:00",
+                                time_range="終日",
+                                summary=summary,
+                                location=location,
+                            )
+                        )
                     cur += timedelta(days=1)
             else:
-                # 時刻指定イベント -> JSTに変換
                 s_jst = dtstart.astimezone(JST) if dtstart.tzinfo else dtstart.replace(tzinfo=JST)
                 e_jst = dtend.astimezone(JST) if dtend.tzinfo else dtend.replace(tzinfo=JST)
                 day_key = s_jst.date()
                 if start_dt <= day_key <= end_dt:
-                    time_range = f"{s_jst.strftime('%H:%M')} - {e_jst.strftime('%H:%M')}"
-                    events_by_day[day_key].append((False, s_jst.strftime("%H:%M"), time_range, summary, location))
+                    time_range = f"{s_jst:%H:%M} - {e_jst:%H:%M}"
+                    events_by_day[day_key].append(
+                        CalendarEventItem(
+                            is_all_day=False,
+                            sort_time=f"{s_jst:%H:%M}",
+                            time_range=time_range,
+                            summary=summary,
+                            location=location,
+                        )
+                    )
 
-    for d in events_by_day:
-        events_by_day[d].sort(key=lambda x: (not x[0], x[1], x[3]))
+    for items in events_by_day.values():
+        items.sort(key=lambda item: (not item.is_all_day, item.sort_time, item.summary))
 
-    return events_by_day
+    return dict(events_by_day)
 
 
-def format_calendar_block(items: list[tuple]) -> str:
-    """見出しの直下に挿入するMarkdownテキストを生成する"""
+def format_calendar_block(items: Sequence[CalendarEventItem]) -> str:
+    """Render calendar items into a Markdown bullet list."""
     if not items:
         return "- 予定なし"
-    lines = []
-    for _, _, time_range, summary, location in items:
-        line = f"- **{time_range}** {summary}"
-        if location:
-            line += f"（📍 {location}）"
+
+    lines: list[str] = []
+    for item in items:
+        line = f"- **{item.time_range}** {item.summary}"
+        if item.location:
+            line += f"（📍 {item.location}）"
         lines.append(line)
     return "\n".join(lines)
 
 
-def build_new_daily_note(target_date: date) -> str:
-    """テンプレートから新規デイリーノート本文を生成する"""
-    date_str = target_date.strftime("%Y-%m-%d")
-    if TEMPLATE_PATH.exists():
-        content = TEMPLATE_PATH.read_text(encoding="utf-8")
-        content = content.replace("{{date}}", date_str).replace("{{title}}", date_str)
-    else:
-        content = (
-            f"---\ndate: {date_str}\ntags: [daily]\n---\n\n# {date_str}\n\n"
-            f"{HEADING}\n\n## ✅️ ToDo\n\n\n## 📒 Comment\n\n"
-        )
-    return content
-
-
 def replace_schedule_section(text: str, new_body: str) -> str:
-    """## 📅 Schedule または ## 🗓️ Schedule の直下から次の ## 見出しまでを置換する"""
-    pattern = re.compile(
-        r"(^## (?:📅|🗓️?)[ \t]+Schedule[ \t]*\n)(.*?)(?=^## |\Z)",
-        flags=re.MULTILINE | re.DOTALL,
+    return replace_section(
+        text,
+        heading_pattern=SCHEDULE_HEADING_PATTERN,
+        default_heading=SCHEDULE_HEADING,
+        new_body=new_body,
     )
-    if pattern.search(text):
-        return pattern.sub(rf"\g<1>{new_body}\n\n", text, count=1)
-    else:
-        return text.rstrip() + f"\n\n{HEADING}\n{new_body}\n"
 
 
-def sync():
-    today = datetime.now(JST).date()
-    start_dt = today - timedelta(days=DAYS_BACK)
-    end_dt = today + timedelta(days=DAYS_AHEAD)
+def sync(
+    config: GcalConfig | None = None,
+    *,
+    dry_run: bool = False,
+    env_file: Path | None = None,
+    today: date | None = None,
+) -> int:
+    """Sync Google Calendar iCal feeds into Obsidian daily notes."""
+    cfg = config or load_gcal_config(env_file)
 
-    events_by_day = fetch_events_by_date(start_dt, end_dt)
+    base_today = today or datetime.now(JST).date()
+    start_dt = base_today - timedelta(days=cfg.days_back)
+    end_dt = base_today + timedelta(days=cfg.days_ahead)
+
+    events_by_day = fetch_events_by_date(cfg.sources, start_dt, end_dt)
     updated_count = 0
 
-    cur = start_dt
-    while cur <= end_dt:
-        items = events_by_day.get(cur, [])
-        year_dir = DAILY_DIR / cur.strftime("%Y")
-        note_path = year_dir / f"{cur.strftime('%Y-%m-%d')}.md"
+    with daily_note_lock(cfg.vault.daily_dir):
+        cur = start_dt
+        while cur <= end_dt:
+            items = events_by_day.get(cur, [])
+            note_path = daily_note_path(cfg.vault.daily_dir, cur)
 
-        # 未来日で予定が1件もない場合はファイルを新規作成しない
-        if not note_path.exists() and not items:
+            if not note_path.exists() and not items:
+                cur += timedelta(days=1)
+                continue
+
+            if note_path.exists():
+                text = note_path.read_text(encoding="utf-8")
+            else:
+                text = build_new_daily_note(cur, cfg.vault.daily_template_path)
+
+            updated_text = replace_schedule_section(text, format_calendar_block(items))
+            if updated_text != text:
+                if not dry_run:
+                    note_path.parent.mkdir(parents=True, exist_ok=True)
+                    note_path.write_text(updated_text, encoding="utf-8")
+                updated_count += 1
+                logger.info(
+                    "[Updated] %s/%s (%d event(s))",
+                    note_path.parent.name,
+                    note_path.name,
+                    len(items),
+                )
+
             cur += timedelta(days=1)
-            continue
-
-        year_dir.mkdir(parents=True, exist_ok=True)
-
-        if not note_path.exists():
-            text = build_new_daily_note(cur)
-        else:
-            text = note_path.read_text(encoding="utf-8")
-
-        new_body = format_calendar_block(items)
-        updated_text = replace_schedule_section(text, new_body)
-
-        if updated_text != text:
-            note_path.write_text(updated_text, encoding="utf-8")
-            updated_count += 1
-            print(f"[Updated] {cur.strftime('%Y')}/{note_path.name} ({len(items)} events)")
-
-        cur += timedelta(days=1)
 
     if updated_count > 0:
-        subprocess.run(["chown", "-R", "33:33", str(DAILY_DIR)], check=False)
-        subprocess.run(
-            ["docker", "exec", "-u", "www-data", NEXTCLOUD_CONTAINER, "php", "occ", "files:scan", f"--path={NEXTCLOUD_SCAN_PATH}"],
-            check=False,
-        )
+        fix_nextcloud_owner(cfg.vault.daily_dir, cfg.vault.nextcloud, recursive=True, dry_run=dry_run)
+        scan_nextcloud(cfg.vault.nextcloud, dry_run=dry_run)
+
+    logger.info("Google Calendar sync finished (%d note(s) updated)", updated_count)
+    return updated_count
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    from obsidian_bridge.cli import run_single_target
+
+    return run_single_target("gcal", argv)
 
 
 if __name__ == "__main__":
-    sync()
+    raise SystemExit(main())

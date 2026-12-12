@@ -12,7 +12,7 @@ JST = timezone(timedelta(hours=9))
 UTC = timezone.utc
 
 DEFAULT_NEXTCLOUD_CONTAINER = "nextcloud"
-DEFAULT_NEXTCLOUD_SCAN_PATH = "/user/files/Obsidian"
+DEFAULT_NEXTCLOUD_SCAN_PATH = "/user/files/Vault"
 DEFAULT_NEXTCLOUD_UID = 33
 DEFAULT_NEXTCLOUD_GID = 33
 DEFAULT_REPO_UID = 1000

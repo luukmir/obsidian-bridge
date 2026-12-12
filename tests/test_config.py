@@ -31,10 +31,10 @@ def test_parse_gcal_sources_handles_labels_comments_and_blanks() -> None:
 
 
 def test_nextcloud_build_scan_path() -> None:
-    cfg = NextcloudConfig(scan_path="/user/files/Obsidian/")
-    assert cfg.build_scan_path() == "/user/files/Obsidian"
-    assert cfg.build_scan_path("03_research/work") == "/user/files/Obsidian/03_research/work"
-    assert cfg.build_scan_path("/03_research/work/") == "/user/files/Obsidian/03_research/work"
+    cfg = NextcloudConfig(scan_path="/user/files/Vault/")
+    assert cfg.build_scan_path() == "/user/files/Vault"
+    assert cfg.build_scan_path("03_research/work") == "/user/files/Vault/03_research/work"
+    assert cfg.build_scan_path("/03_research/work/") == "/user/files/Vault/03_research/work"
 
 
 def test_load_configs_from_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -30,7 +30,7 @@ repository, Google Calendar, lab-dashboard, and DOCX sources.
 | `LABLOG_DAYS_BACK` | 出退勤同期の遡及日数。`0` で全期間（既定: `0`） |
 | `DOCX_SRC_DIR` / `DOCX_DST_DIR` | DOCX 変換元・変換先ディレクトリ（省略時は `OBSIDIAN_ROOT` から自動算出） |
 | `NEXTCLOUD_CONTAINER` | Nextcloud の Docker コンテナ名（既定: `nextcloud`） |
-| `NEXTCLOUD_SCAN_PATH` | Nextcloud のスキャン対象パス（既定: `/user/files/Obsidian`） |
+| `NEXTCLOUD_SCAN_PATH` | Nextcloud のスキャン対象パス（既定: `/user/files/Vault`） |
 | `NEXTCLOUD_UID` / `NEXTCLOUD_GID` | Nextcloud 側の所有者 UID/GID（既定: `33`） |
 
 接続 URL やカレンダー URL などの秘密情報は `.env` で管理し、リポジトリにコミットしないでください。

@@ -4,7 +4,7 @@ version = "0.2.0"
 description = "Bridge scripts syncing an Obsidian vault with blog, Google Calendar, lab-dashboard, and DOCX sources."
 readme = "README.md"
 authors = [
-    { name = "ruk3k", email = "shion.iitsuka.ee@gmail.com" },
+    { name = "luukmir", email = "shion.iitsuka.ee@gmail.com" },
 ]
 requires-python = ">=3.14"
 dependencies = [

@@ -30,7 +30,7 @@ from obsidian_bridge.sync_lablog import (
 def _make_vault(tmp_path: Path) -> VaultConfig:
     return VaultConfig(
         obsidian_root=tmp_path / "vault",
-        nextcloud=NextcloudConfig(container="nc", scan_path="/ruk3k/files/03.Obsidian"),
+        nextcloud=NextcloudConfig(container="nc", scan_path="/user/files/Obsidian"),
     )
 
 

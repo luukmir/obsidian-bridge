@@ -9,7 +9,7 @@ from obsidian_bridge.nextcloud import scan_nextcloud
 
 
 def test_scan_nextcloud_builds_expected_command() -> None:
-    cfg = NextcloudConfig(container="nc", scan_path="/ruk3k/files/03.Obsidian")
+    cfg = NextcloudConfig(container="nc", scan_path="/user/files/Obsidian")
     fake_result = SimpleNamespace(returncode=0, stderr="")
 
     with patch("obsidian_bridge.nextcloud.subprocess.run", return_value=fake_result) as mock_run:
@@ -26,7 +26,7 @@ def test_scan_nextcloud_builds_expected_command() -> None:
             "php",
             "occ",
             "files:scan",
-            "--path=/ruk3k/files/03.Obsidian/03_research/work",
+            "--path=/user/files/Obsidian/03_research/work",
         ],
         check=False,
         capture_output=True,

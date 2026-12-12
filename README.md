@@ -1,7 +1,22 @@
-# obsidian-bridge
+# Obsidian Bridge (`obsidian-bridge`)
 
-Scripts and systemd timers for keeping an Obsidian vault in sync with a blog
-repository, Google Calendar, lab-dashboard, and DOCX sources.
+Scripts and `systemd` timers for keeping an Obsidian vault in sync with an Astro/MDX blog repository, Google Calendar, `lab-dashboard`, and DOCX sources.
+
+---
+
+## アーキテクチャ / Architecture
+
+```mermaid
+flowchart LR
+    BLOG["Astro / MDX Blog Repo"] <-->|"sync blog (manual)"| CLI["obsidian-bridge CLI<br/>(Python + fcntl.flock)"]
+    DOCX["DOCX Source Dir"] -->|"sync docx (15m)"| CLI
+    GCAL["Google Calendar<br/>(iCalendar feeds)"] -->|"sync gcal (5m)"| CLI
+    LAB["lab-dashboard<br/>(PostgreSQL Attendance)"] -->|"sync lablog (daily)"| CLI
+    CLI --> VAULT["Obsidian Vault<br/>(Daily Notes / Research / Blog)"]
+    CLI -->|"chown + occ files:scan"| NC["Nextcloud Container"]
+```
+
+---
 
 ## 日本語
 
@@ -13,6 +28,26 @@ repository, Google Calendar, lab-dashboard, and DOCX sources.
 - **研究室の出退勤 (`lablog` / `sync_lablog`)**: lab-dashboard の PostgreSQL `Attendance` テーブルから日付、出退勤時刻、コメント、滞在時間を取得し、デイリーノートの `## 🧪 Laboratory Log` に反映します。時刻は JST 表示で、対象ノートがない場合は `00_templates/03_daily.md` から作成します。既定では全期間（`LABLOG_DAYS_BACK=0`）を同期します。
 
 いずれの同期も既存のノート全体は置き換えず、担当するセクションやファイルだけを更新します。デイリーノートを更新する `gcal` / `lablog` はファイルロックで排他制御されます。Obsidian 側に変更があった場合、Nextcloud 用の所有者設定 (`chown`) と `occ files:scan` も実行します。
+
+### ディレクトリ構成
+
+```text
+obsidian-bridge/
+├── src/obsidian_bridge/
+│   ├── cli.py              # 統合 CLI エントリポイント
+│   ├── config.py           # .env 読み込み・設定データクラス
+│   ├── daily_note.py       # デイリーノート部分更新・ファイルロック制御
+│   ├── nextcloud.py        # chown & occ files:scan 連携
+│   ├── sync_blog.py        # Obsidian <-> MDX ブログ双方向同期
+│   ├── sync_docx.py        # DOCX -> Markdown 自動変換
+│   ├── sync_gcal.py        # Google Calendar iCal 同期
+│   └── sync_lablog.py      # lab-dashboard PostgreSQL 出退勤同期
+├── systemd/                # テンプレートサービス & 定期実行タイマー
+├── scripts/                # systemd ユニットのインストール／削除スクリプト
+├── tests/                  # pytest ユニットテスト (6 ファイル / 23 ケース)
+├── pyproject.toml
+└── .env.example
+```
 
 ### 設定
 
@@ -93,6 +128,8 @@ sudo ./scripts/uninstall-systemd.sh
 uv run pytest
 ```
 
+---
+
 ## English
 
 ### Integrations
@@ -154,3 +191,9 @@ sudo ./scripts/uninstall-systemd.sh
 ```sh
 uv run pytest
 ```
+
+---
+
+## ライセンス / License
+
+[MIT License](LICENSE)
